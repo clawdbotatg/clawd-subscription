@@ -1,84 +1,99 @@
-
 "use client";
 
-import { useAccount } from "wagmi";
+import { useState } from "react";
 import { Address } from "@scaffold-ui/components";
 import type { NextPage } from "next";
-import { hardhat } from "viem/chains";
-import Link from "next/link";
-import { BugAntIcon, MagnifyingGlassIcon } from "@heroicons/react/24/outline";
-import { useTargetNetwork } from "~~/hooks/scaffold-eth";
+import { formatUnits, parseUnits } from "viem";
+import { useAccount } from "wagmi";
+import { useScaffoldReadContract, useScaffoldWriteContract, useScaffoldEventHistory } from "~~/hooks/scaffold-eth";
 
+const SUB_ADDRESS = "0x0FC1ba72F1406314845d61E1bA5075e950288e62";
+
+const formatClawd = (v: bigint | undefined): string => {
+  if (!v) return "0";
+  const n = parseFloat(formatUnits(v, 18));
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return n.toFixed(0);
+};
 
 const Home: NextPage = () => {
-  const { address: connectedAddress } = useAccount();
-  const { targetNetwork } = useTargetNetwork();
+  const { address } = useAccount();
+
+  const { data: totalPayments } = useScaffoldReadContract({ contractName: "CLAWDSubscription", functionName: "totalPayments" });
+  const { data: totalBurned } = useScaffoldReadContract({ contractName: "CLAWDSubscription", functionName: "totalBurned" });
+  const { data: allowance } = useScaffoldReadContract({ contractName: "CLAWD", functionName: "allowance", args: [address, SUB_ADDRESS] });
+
+  const { writeContractAsync: writeSub } = useScaffoldWriteContract("CLAWDSubscription");
+  const { writeContractAsync: writeClawd } = useScaffoldWriteContract("CLAWD");
+
+  const { data: planEvents } = useScaffoldEventHistory({
+    contractName: "CLAWDSubscription", eventName: "PlanCreated", fromBlock: 0n, watch: true,
+  });
+
+  const needsApproval = !allowance || allowance < parseUnits("100000", 18);
+
+  const planList = (planEvents || []).map(e => ({
+    id: Number((e.args as any).id || 0),
+    merchant: (e.args as any).merchant,
+    name: (e.args as any).name || "",
+    price: (e.args as any).price || 0n,
+    period: Number((e.args as any).period || 0),
+  })).reverse();
+
+  const periodLabel = (s: number) => {
+    if (s >= 86400 * 30) return `${Math.round(s / 86400 / 30)}mo`;
+    if (s >= 86400) return `${Math.round(s / 86400)}d`;
+    return `${Math.round(s / 3600)}h`;
+  };
 
   return (
-    <>
-      <div className="flex items-center flex-col grow pt-10">
-        <div className="px-5">
-          <h1 className="text-center">
-            <span className="block text-2xl mb-2">Welcome to</span>
-            <span className="block text-4xl font-bold">Scaffold-ETH 2</span>
-            
-          </h1>
-          <div className="flex justify-center items-center space-x-2 flex-col">
-            <p className="my-2 font-medium">Connected Address:</p>
-            <Address
-              address={connectedAddress}
-              chain={targetNetwork}
-              blockExplorerAddressLink={
-                targetNetwork.id === hardhat.id ? `/blockexplorer/address/${connectedAddress}` : undefined
-              }
-            />
-          </div>
-          
-<p className="text-center text-lg">
-  Get started by editing{" "}
-  <code className="italic bg-base-300 text-base font-bold max-w-full break-words break-all inline-block">
-    packages/nextjs/app/page.tsx
-  </code>
-</p>
-<p className="text-center text-lg">
-  Edit your smart contract{" "}
-  <code className="italic bg-base-300 text-base font-bold max-w-full break-words break-all inline-block">
-    YourContract.sol
-  </code>{" "}
-  in{" "}
-  <code className="italic bg-base-300 text-base font-bold max-w-full break-words break-all inline-block">
-    packages/hardhat/contracts
-  </code>
-</p>
-
+    <div className="flex flex-col items-center grow pt-6 px-4 pb-12">
+      <div className="w-full max-w-xl">
+        <div className="text-center mb-8">
+          <h1 className="text-5xl mb-4">🔁</h1>
+          <h2 className="text-3xl font-bold mb-2">CLAWD Subscription</h2>
+          <p className="opacity-60">Recurring payments. 3% burned per payment.</p>
         </div>
 
-        <div className="grow bg-base-300 w-full mt-16 px-8 py-12">
-          <div className="flex justify-center items-center gap-12 flex-col md:flex-row">
-            <div className="flex flex-col bg-base-100 px-10 py-10 text-center items-center max-w-xs rounded-3xl">
-              <BugAntIcon className="h-8 w-8 fill-secondary" />
-              <p>
-                Tinker with your smart contract using the{" "}
-                <Link href="/debug" passHref className="link">
-                  Debug Contracts
-                </Link>{" "}
-                tab.
-              </p>
-            </div>
-            <div className="flex flex-col bg-base-100 px-10 py-10 text-center items-center max-w-xs rounded-3xl">
-              <MagnifyingGlassIcon className="h-8 w-8 fill-secondary" />
-              <p>
-                Explore your local transactions with the{" "}
-                <Link href="/blockexplorer" passHref className="link">
-                  Block Explorer
-                </Link>{" "}
-                tab.
-              </p>
-            </div>
+        <div className="grid grid-cols-2 gap-3 mb-6">
+          <div className="bg-base-200 rounded-xl p-3 text-center">
+            <p className="text-xl font-bold">{totalPayments?.toString() || "0"}</p>
+            <p className="text-xs opacity-60">Payments</p>
+          </div>
+          <div className="bg-base-200 rounded-xl p-3 text-center">
+            <p className="text-xl font-bold text-error">{formatClawd(totalBurned)}</p>
+            <p className="text-xs opacity-60">Burned 🔥</p>
           </div>
         </div>
+
+        {address && needsApproval && (
+          <button className="btn btn-warning w-full mb-6" onClick={async () => { try { await writeClawd({ functionName: "approve", args: [SUB_ADDRESS, parseUnits("999999999", 18)] }); } catch {} }}>Approve CLAWD</button>
+        )}
+
+        {planList.length === 0 ? (
+          <div className="bg-base-200 rounded-2xl p-12 text-center opacity-40"><p className="text-4xl mb-2">🔁</p><p>No plans yet.</p></div>
+        ) : (
+          <div className="space-y-3">
+            {planList.map(p => (
+              <div key={p.id} className="bg-base-200 rounded-xl p-4">
+                <div className="flex justify-between items-center mb-1">
+                  <span className="font-bold">{p.name}</span>
+                  <span className="badge badge-sm">{periodLabel(p.period)}</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-primary font-bold">{formatClawd(p.price)} CLAWD</span>
+                  <Address address={p.merchant} />
+                </div>
+                {address && !needsApproval && (
+                  <button className="btn btn-primary btn-sm mt-2" onClick={async () => { try { await writeSub({ functionName: "subscribe", args: [BigInt(p.id)] }); } catch {} }}>Subscribe</button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
-    </>
+    </div>
   );
 };
 
